@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Airplane Dodge!</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0a0a2e;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+    overflow: hidden;
+    font-family: 'Segoe UI', sans-serif;
+  }
+  canvas {
+    border: 2px solid #1a1a4e;
+    border-radius: 8px;
+    box-shadow: 0 0 40px rgba(0, 100, 255, 0.3);
+  }
+  #ui-overlay {
+    position: absolute;
+    top: 0; left: 0; right: 0; bottom: 0;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    pointer-events: none;
+  }
+  #start-screen, #game-over-screen {
+    text-align: center;
+    color: #fff;
+    pointer-events: auto;
+    display: none;
+  }
+  #start-screen.active, #game-over-screen.active { display: block; }
+  h1 {
+    font-size: 48px;
+    margin-bottom: 10px;
+    text-shadow: 0 0 20px rgba(0, 150, 255, 0.8);
+  }
+  .subtitle { color: #88aaff; font-size: 18px; margin-bottom: 30px; }
+  .btn {
+    background: linear-gradient(135deg, #0055ff, #0088ff);
+    border: none;
+    color: #fff;
+    padding: 14px 40px;
+    font-size: 20px;
+    border-radius: 30px;
+    cursor: pointer;
+    transition: transform 0.2s, box-shadow 0.2s;
+    box-shadow: 0 4px 20px rgba(0, 100, 255, 0.4);
+  }
+  .btn:hover {
+    transform: scale(1.05);
+    box-shadow: 0 6px 30px rgba(0, 100, 255, 0.6);
+  }
+  #final-score {
+    font-size: 64px;
+    color: #ffcc00;
+    text-shadow: 0 0 20px rgba(255, 200, 0, 0.6);
+    margin: 10px 0;
+  }
+  #final-level {
+    font-size: 24px;
+    color: #88ff88;
+    margin-bottom: 20px;
+  }
+</style>
+</head>
+<body>
+
+<canvas id="game"></canvas>
+
+<div id="ui-overlay">
+  <div id="start-screen" class="active">
+    <h1>Airplane Dodge!</h1>
+    <p class="subtitle">방향키로 총알을 피하세요!</p>
+    <button class="btn" onclick="startGame()">게임 시작</button>
+  </div>
+  <div id="game-over-screen">
+    <h1 style="color:#ff4444">GAME OVER</h1>
+    <div id="final-score">0</div>
+    <div id="final-level"></div>
+    <button class="btn" onclick="startGame()">다시 하기</button>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+const W = 600;
+const H = 800;
+canvas.width = W;
+canvas.height = H;
+
+// Game state
+let player, bullets, particles, stars, score, level, gameRunning, frameCount;
+let keys = {};
+let hiScore = parseInt(localStorage.getItem('airplane-hiscore')) || 0;
+
+// Stars background
+function initStars() {
+  stars = [];
+  for (let i = 0; i < 120; i++) {
+    stars.push({
+      x: Math.random() * W,
+      y: Math.random() * H,
+      speed: 0.5 + Math.random() * 2,
+      size: Math.random() * 2 + 0.5,
+      brightness: Math.random()
+    });
+  }
+}
+
+function initGame() {
+  player = {
+    x: W / 2,
+    y: H - 100,
+    w: 32,
+    h: 36,
+    speed: 5,
+    invincible: 0,
+    trail: []
+  };
+  bullets = [];
+  particles = [];
+  score = 0;
+  level = 1;
+  frameCount = 0;
+}
+
+// Bullet patterns
+function spawnBullets() {
+  const spawnRate = Math.max(2, 12 - level);
+  if (frameCount % spawnRate !== 0) return;
+
+  const bulletSpeed = 2.5 + level * 0.4;
+  const count = Math.min(1 + Math.floor(level / 2), 6);
+
+  for (let i = 0; i < count; i++) {
+    const pattern = Math.random();
+
+    if (pattern < 0.4) {
+      // Top - straight down
+      bullets.push({
+        x: Math.random() * W,
+        y: -10,
+        vx: (Math.random() - 0.5) * 2,
+        vy: bulletSpeed + Math.random() * 2,
+        r: 4 + Math.random() * 3,
+        color: `hsl(${Math.random() * 60}, 100%, 60%)`, // red-yellow
+        type: 'normal'
+      });
+    } else if (pattern < 0.6) {
+      // Side bullets
+      const fromLeft = Math.random() > 0.5;
+      bullets.push({
+        x: fromLeft ? -10 : W + 10,
+        y: Math.random() * H * 0.7,
+        vx: (fromLeft ? 1 : -1) * (bulletSpeed + Math.random()),
+        vy: 0.5 + Math.random() * 1.5,
+        r: 4 + Math.random() * 2,
+        color: `hsl(${200 + Math.random() * 60}, 100%, 60%)`, // blue-cyan
+        type: 'normal'
+      });
+    } else if (pattern < 0.8) {
+      // Aimed at player
+      const bx = Math.random() * W;
+      const by = -10;
+      const angle = Math.atan2(player.y - by, player.x - bx);
+      const spread = (Math.random() - 0.5) * 0.5;
+      bullets.push({
+        x: bx,
+        y: by,
+        vx: Math.cos(angle + spread) * bulletSpeed,
+        vy: Math.sin(angle + spread) * bulletSpeed,
+        r: 5,
+        color: `hsl(${300 + Math.random() * 60}, 100%, 60%)`, // purple-pink
+        type: 'aimed'
+      });
+    } else {
+      // Spiral / burst from random point
+      const cx = Math.random() * W;
+      const cy = -10;
+      const numBurst = 3 + Math.floor(Math.random() * 4);
+      const baseAngle = Math.random() * Math.PI * 2;
+      for (let j = 0; j < numBurst; j++) {
+        const a = baseAngle + (j / numBurst) * Math.PI * 2;
+        bullets.push({
+          x: cx,
+          y: cy,
+          vx: Math.cos(a) * bulletSpeed * 0.8,
+          vy: Math.abs(Math.sin(a) * bulletSpeed * 0.8) + 1.5,
+          r: 3.5,
+          color: `hsl(${120 + Math.random() * 40}, 100%, 55%)`, // green
+          type: 'burst'
+        });
+      }
+    }
+  }
+
+  // Boss-style wave patterns at higher levels
+  if (level >= 3 && frameCount % (spawnRate * 8) === 0) {
+    const waveCount = 10 + level * 2;
+    for (let i = 0; i < waveCount; i++) {
+      bullets.push({
+        x: (i / waveCount) * W,
+        y: -10 - Math.sin(i * 0.5) * 30,
+        vx: Math.sin(i * 0.3) * 1.5,
+        vy: bulletSpeed * 0.8,
+        r: 4,
+        color: `hsl(${(i / waveCount) * 360}, 100%, 60%)`,
+        type: 'wave'
+      });
+    }
+  }
+}
+
+function spawnExplosion(x, y) {
+  for (let i = 0; i < 30; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 1 + Math.random() * 5;
+    particles.push({
+      x, y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      life: 1,
+      decay: 0.01 + Math.random() * 0.03,
+      size: 2 + Math.random() * 4,
+      color: `hsl(${Math.random() * 60 + 10}, 100%, ${50 + Math.random() * 30}%)`
+    });
+  }
+}
+
+function update() {
+  frameCount++;
+
+  // Level up every 500 frames
+  const newLevel = 1 + Math.floor(frameCount / 500);
+  if (newLevel !== level) {
+    level = newLevel;
+  }
+
+  // Score increases over time
+  score += level;
+
+  // Player movement
+  let dx = 0, dy = 0;
+  if (keys['ArrowLeft'] || keys['a']) dx -= 1;
+  if (keys['ArrowRight'] || keys['d']) dx += 1;
+  if (keys['ArrowUp'] || keys['w']) dy -= 1;
+  if (keys['ArrowDown'] || keys['s']) dy += 1;
+
+  // Normalize diagonal movement
+  if (dx !== 0 && dy !== 0) {
+    dx *= 0.707;
+    dy *= 0.707;
+  }
+
+  player.x += dx * player.speed;
+  player.y += dy * player.speed;
+
+  // Clamp to canvas
+  player.x = Math.max(player.w / 2, Math.min(W - player.w / 2, player.x));
+  player.y = Math.max(player.h / 2, Math.min(H - player.h / 2, player.y));
+
+  // Player trail
+  player.trail.push({ x: player.x, y: player.y, alpha: 1 });
+  if (player.trail.length > 12) player.trail.shift();
+
+  // Invincibility timer
+  if (player.invincible > 0) player.invincible--;
+
+  // Spawn bullets
+  spawnBullets();
+
+  // Update bullets
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    const b = bullets[i];
+    b.x += b.vx;
+    b.y += b.vy;
+
+    // Remove off-screen
+    if (b.x < -50 || b.x > W + 50 || b.y < -50 || b.y > H + 50) {
+      bullets.splice(i, 1);
+      continue;
+    }
+
+    // Collision check (circle vs rectangle approximation)
+    if (player.invincible <= 0) {
+      const dx = player.x - b.x;
+      const dy = player.y - b.y;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      const hitRadius = (player.w * 0.3) + b.r; // slightly forgiving hitbox
+
+      if (dist < hitRadius) {
+        gameOver();
+        return;
+      }
+    }
+  }
+
+  // Update particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vx *= 0.98;
+    p.vy *= 0.98;
+    p.life -= p.decay;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+
+  // Update stars
+  for (const s of stars) {
+    s.y += s.speed;
+    if (s.y > H) {
+      s.y = 0;
+      s.x = Math.random() * W;
+    }
+    s.brightness = 0.5 + Math.sin(frameCount * 0.02 + s.x) * 0.5;
+  }
+}
+
+function drawPlayer() {
+  const px = player.x;
+  const py = player.y;
+
+  // Draw trail
+  for (let i = 0; i < player.trail.length; i++) {
+    const t = player.trail[i];
+    const alpha = (i / player.trail.length) * 0.3;
+    ctx.fillStyle = `rgba(0, 150, 255, ${alpha})`;
+    ctx.beginPath();
+    ctx.arc(t.x, t.y + 10, 8 - i * 0.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Engine flame
+  const flicker = Math.sin(frameCount * 0.5) * 4;
+  const gradient = ctx.createLinearGradient(px, py + 15, px, py + 35 + flicker);
+  gradient.addColorStop(0, 'rgba(255, 200, 50, 0.9)');
+  gradient.addColorStop(0.5, 'rgba(255, 100, 0, 0.6)');
+  gradient.addColorStop(1, 'rgba(255, 0, 0, 0)');
+  ctx.fillStyle = gradient;
+  ctx.beginPath();
+  ctx.moveTo(px - 8, py + 15);
+  ctx.lineTo(px, py + 35 + flicker);
+  ctx.lineTo(px + 8, py + 15);
+  ctx.fill();
+
+  // Blink when invincible
+  if (player.invincible > 0 && frameCount % 6 < 3) return;
+
+  // Body
+  ctx.fillStyle = '#2288ff';
+  ctx.beginPath();
+  ctx.moveTo(px, py - 18);          // nose
+  ctx.lineTo(px + 16, py + 14);     // right
+  ctx.lineTo(px + 6, py + 10);
+  ctx.lineTo(px + 6, py + 18);      // right tail
+  ctx.lineTo(px - 6, py + 18);      // left tail
+  ctx.lineTo(px - 6, py + 10);
+  ctx.lineTo(px - 16, py + 14);     // left
+  ctx.closePath();
+  ctx.fill();
+
+  // Cockpit
+  ctx.fillStyle = '#66ccff';
+  ctx.beginPath();
+  ctx.ellipse(px, py - 4, 4, 7, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Wing accents
+  ctx.strokeStyle = '#44aaff';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(px - 14, py + 12);
+  ctx.lineTo(px - 4, py + 2);
+  ctx.moveTo(px + 14, py + 12);
+  ctx.lineTo(px + 4, py + 2);
+  ctx.stroke();
+
+  // Glow
+  ctx.shadowBlur = 15;
+  ctx.shadowColor = '#0088ff';
+  ctx.fillStyle = 'rgba(0, 136, 255, 0.1)';
+  ctx.beginPath();
+  ctx.arc(px, py, 25, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+}
+
+function drawBullet(b) {
+  // Glow
+  ctx.shadowBlur = 10;
+  ctx.shadowColor = b.color;
+
+  ctx.fillStyle = b.color;
+  ctx.beginPath();
+  ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Inner bright core
+  ctx.fillStyle = 'rgba(255,255,255,0.7)';
+  ctx.beginPath();
+  ctx.arc(b.x, b.y, b.r * 0.4, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.shadowBlur = 0;
+}
+
+function draw() {
+  // Background
+  ctx.fillStyle = '#0a0a1e';
+  ctx.fillRect(0, 0, W, H);
+
+  // Stars
+  for (const s of stars) {
+    const alpha = 0.3 + s.brightness * 0.7;
+    ctx.fillStyle = `rgba(200, 220, 255, ${alpha})`;
+    ctx.fillRect(s.x, s.y, s.size, s.size);
+  }
+
+  // Particles
+  for (const p of particles) {
+    ctx.globalAlpha = p.life;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // Bullets
+  for (const b of bullets) {
+    drawBullet(b);
+  }
+
+  // Player
+  drawPlayer();
+
+  // HUD
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 20px "Segoe UI", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(`SCORE: ${score.toLocaleString()}`, 15, 30);
+
+  ctx.fillStyle = '#88ff88';
+  ctx.fillText(`LEVEL: ${level}`, 15, 55);
+
+  ctx.fillStyle = '#ffcc44';
+  ctx.font = '14px "Segoe UI", sans-serif';
+  ctx.fillText(`HI-SCORE: ${hiScore.toLocaleString()}`, 15, 78);
+
+  // Bullet count indicator
+  ctx.fillStyle = '#ff6666';
+  ctx.textAlign = 'right';
+  ctx.font = '14px "Segoe UI", sans-serif';
+  ctx.fillText(`BULLETS: ${bullets.length}`, W - 15, 30);
+
+  // Level up notification
+  const levelFrame = frameCount % 500;
+  if (levelFrame < 90 && frameCount > 90) {
+    const alpha = levelFrame < 30 ? levelFrame / 30 : levelFrame > 60 ? (90 - levelFrame) / 30 : 1;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#ffcc00';
+    ctx.font = 'bold 36px "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(`LEVEL ${level}!`, W / 2, H / 2 - 50);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function gameLoop() {
+  if (!gameRunning) return;
+  update();
+  draw();
+  requestAnimationFrame(gameLoop);
+}
+
+function startGame() {
+  initGame();
+  if (!stars) initStars();
+  gameRunning = true;
+
+  document.getElementById('start-screen').classList.remove('active');
+  document.getElementById('game-over-screen').classList.remove('active');
+
+  gameLoop();
+}
+
+function gameOver() {
+  gameRunning = false;
+  spawnExplosion(player.x, player.y);
+
+  // Final render with explosion
+  draw();
+  for (let i = 0; i < 5; i++) {
+    setTimeout(() => {
+      for (const p of particles) {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.life -= p.decay;
+      }
+      draw();
+    }, i * 50);
+  }
+
+  if (score > hiScore) {
+    hiScore = score;
+    localStorage.setItem('airplane-hiscore', hiScore);
+  }
+
+  setTimeout(() => {
+    document.getElementById('final-score').textContent = score.toLocaleString();
+    document.getElementById('final-level').textContent = `Level ${level} 도달!`;
+    document.getElementById('game-over-screen').classList.add('active');
+  }, 400);
+}
+
+// Input
+window.addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) {
+    e.preventDefault();
+  }
+});
+window.addEventListener('keyup', e => { keys[e.key] = false; });
+
+// Prevent context menu on canvas
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+// Init stars for background on start screen
+initStars();
+function drawStartBg() {
+  if (gameRunning) return;
+  ctx.fillStyle = '#0a0a1e';
+  ctx.fillRect(0, 0, W, H);
+  for (const s of stars) {
+    s.y += s.speed * 0.5;
+    if (s.y > H) { s.y = 0; s.x = Math.random() * W; }
+    ctx.fillStyle = `rgba(200, 220, 255, ${0.3 + s.brightness * 0.5})`;
+    ctx.fillRect(s.x, s.y, s.size, s.size);
+  }
+  requestAnimationFrame(drawStartBg);
+}
+drawStartBg();
+</script>
+
+</body>
+</html>
